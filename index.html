@@ -34,7 +34,7 @@
   .drop.busy { opacity: .6; pointer-events: none; }
   /* visually hidden, but still reachable with the keyboard */
   input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
-  .status { margin: 16px 0; color: var(--muted); overflow-wrap: anywhere; }
+  .status { margin: 16px 0; color: var(--muted); overflow-wrap: anywhere; white-space: pre-line; }
   .status:empty { display: none; }
   .bar .status { flex: 1 0 100%; margin: 0; font-size: 14px; }
   .status.err { color: var(--err); }
@@ -77,6 +77,7 @@
   textarea { resize: vertical; line-height: 1.45; }
   input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   .hint { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .hint.source { margin-top: 12px; overflow-wrap: anywhere; }
   .imgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
   .thumb { display: block; width: 100%; padding: 0; position: relative; border-radius: 8px; overflow: hidden; border: 2px solid transparent;
            background: var(--bg); aspect-ratio: 4/3; cursor: pointer; }
@@ -106,12 +107,12 @@
 <body>
 <main>
   <h1>Temple PDF to ZIP</h1>
-  <p class="sub">Upload a temple-series PDF. Each temple gets its own folder with a Word document of the text and every photo, packed into one ZIP.</p>
+  <p class="sub">Upload one or more temple-series PDFs. Each temple gets its own folder with a Word document of the text and every photo, packed into one ZIP.</p>
 
   <label class="drop" id="drop">
-    <input type="file" id="file" accept="application/pdf,.pdf">
-    <strong id="dropText">Drop the PDF here or click to choose</strong>
-    <span>Example: 266-275.pdf → 266-275.zip</span>
+    <input type="file" id="file" multiple accept="application/pdf,.pdf">
+    <strong id="dropText">Drop your PDFs here or click to choose</strong>
+    <span>You can select several PDFs at once. They all go into one ZIP.</span>
   </label>
   <div class="status" id="status" role="status" aria-live="polite"></div>
 
@@ -151,39 +152,53 @@ function setStatus(msg, kind) {
 document.addEventListener('dragleave', ev => { if (!ev.relatedTarget) drop.classList.remove('over'); });
 document.addEventListener('drop', ev => {
   ev.preventDefault(); drop.classList.remove('over');
-  const f = ev.dataTransfer.files[0];
-  if (f) upload(f);
+  if (ev.dataTransfer.files.length) upload(ev.dataTransfer.files);
 });
-fileInput.addEventListener('change', () => { if (fileInput.files[0]) upload(fileInput.files[0]); fileInput.value = ''; });
+fileInput.addEventListener('change', () => { if (fileInput.files.length) upload(fileInput.files); fileInput.value = ''; });
 
+const DROP_TEXT = $('#dropText').textContent;
 let uploading = false;
-async function upload(file) {
+// Several PDFs are sent one after another into the same job, giving one ZIP.
+async function upload(fileList) {
   if (uploading) return;
-  if (!/\.pdf$/i.test(file.name)) { setStatus(`${file.name} is not a PDF.`, 'err'); return; }
+  const files = [...fileList];
+  const pdfs = files.filter(f => /\.pdf$/i.test(f.name));
+  const problems = files.filter(f => !pdfs.includes(f)).map(f => `${f.name}: not a PDF.`);
+  if (!pdfs.length) { setStatus(problems.join('\n'), 'err'); return; }
   uploading = true;
   drop.classList.add('busy');
   $('#result').hidden = true;
-  setStatus(`Reading ${file.name}…`, 'busy');
-  const fd = new FormData(); fd.append('pdf', file);
-  try {
-    const res = await fetch('/api/extract', { method: 'POST', body: fd });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Upload failed');
-    state.job = data.job;
-    state.articles = data.articles.map(a => ({ ...a, include: true, keep: a.images.map(() => true) }));
-    $('#zipName').value = data.zip_name;
-    render();
-    drop.classList.add('compact');
-    $('#dropText').textContent = 'Choose or drop another PDF';
-    setStatus('Check the folders below, edit anything you need, then download.');
-  } catch (e) {
-    drop.classList.remove('compact');
-    $('#dropText').textContent = 'Drop the PDF here or click to choose';
-    setStatus(e.message, 'err');
-  } finally {
-    uploading = false;
-    drop.classList.remove('busy');
+  let job = null, zipName = '', read = 0;
+  const articles = [];
+  for (const [i, file] of pdfs.entries()) {
+    setStatus(`Reading ${file.name}${pdfs.length > 1 ? ` (${i + 1} of ${pdfs.length})` : ''}…`, 'busy');
+    const fd = new FormData(); fd.append('pdf', file);
+    if (job) fd.append('job', job);
+    try {
+      const res = await fetch('/api/extract', { method: 'POST', body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.articles) throw new Error(data.error || 'Upload failed.');
+      job = data.job; zipName = data.zip_name; read++;
+      articles.push(...data.articles.map(a => ({ ...a, source: file.name, include: true, keep: a.images.map(() => true) })));
+    } catch (e) {
+      problems.push(`${file.name}: ${e.message}`);
+    }
   }
+  if (articles.length) {
+    state.job = job;
+    state.articles = articles;
+    state.multi = read > 1;
+    $('#zipName').value = read > 1 ? 'temples.zip' : zipName;
+    render();
+    if (problems.length) setStatus('Some files were left out:\n' + problems.join('\n'), 'err');
+    else setStatus('Check the folders below, edit anything you need, then download.');
+  } else {
+    setStatus(problems.join('\n'), 'err');
+  }
+  drop.classList.toggle('compact', !!articles.length);
+  $('#dropText').textContent = articles.length ? 'Choose or drop other PDFs' : DROP_TEXT;
+  uploading = false;
+  drop.classList.remove('busy');
 }
 
 function folderName(a) {
@@ -214,6 +229,7 @@ function render() {
         <span class="meta"></span>
       </summary>
       <div class="body">
+        ${state.multi ? `<div class="hint source">From ${esc(a.source)}</div>` : ''}
         <div class="grid">
           <label class="f" for="number-${i}">Number</label><input type="text" id="number-${i}" data-k="number" value="${esc(a.number)}">
           <label class="f" for="title-${i}">Title</label><input type="text" id="title-${i}" data-k="title" value="${esc(a.title)}">

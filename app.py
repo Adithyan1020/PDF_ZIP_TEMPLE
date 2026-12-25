@@ -45,6 +45,10 @@ def health():
 @app.post("/api/extract")
 def api_extract():
     _cleanup()
+    # a "job" id adds this PDF to an earlier upload, so several PDFs share one ZIP
+    jid = request.form.get("job")
+    if jid and jid not in JOBS:
+        return jsonify(error="This upload has expired. Please upload the PDFs again."), 410
     f = request.files.get("pdf")
     if not f or not f.filename:
         return jsonify(error="No PDF uploaded."), 400
@@ -62,19 +66,18 @@ def api_extract():
                              "followed by a location line."), 400
 
     stem = os.path.splitext(os.path.basename(f.filename))[0]
-    jid = uuid.uuid4().hex
+    jid = jid or uuid.uuid4().hex
     with LOCK:
-        JOBS[jid] = {
-            "created": time.time(),
-            "name": stem,
-            "images": {i: a.images for i, a in enumerate(articles)},
-        }
+        job = JOBS.setdefault(jid, {"name": stem, "images": {}})
+        job["created"] = time.time()
+        first = len(job["images"])      # article numbering continues across PDFs
+        job["images"].update({first + i: a.images for i, a in enumerate(articles)})
 
     return jsonify(
         job=jid,
         zip_name=f"{stem}.zip",
         articles=[{
-            "index": i,
+            "index": first + i,
             "number": a.number,
             "title": a.title,
             "location": a.location,
