@@ -347,8 +347,9 @@ def extract(pdf_bytes: bytes) -> dict:
                 if mode == "highlight":
                     bullet = has_bullet(line, marks) or bool(re.match(r"^[•●▪\-\*]\s", text))
                     text = re.sub(r"^[•●▪\*]\s*", "", text)
+                    # wrapped lines may be indented past the bullet (hanging indent)
                     same_block = (last_line is not None and not first
-                                  and abs(line.x0 - last_line.x0) < 6 and line.y0 - last_line.y0 < PARA_GAP)
+                                  and -6 < line.x0 - last_line.x0 < 30 and line.y0 - last_line.y0 < PARA_GAP)
                     bulleted = bulleted or bullet
                     # lists without bullet marks: a finished sentence ends the item
                     next_item = (not bulleted and same_block
