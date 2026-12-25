@@ -36,6 +36,12 @@ def index():
     return send_from_directory(HERE, "index.html")
 
 
+@app.get("/health")
+def health():
+    """Tiny page for a cron job / uptime monitor to ping."""
+    return "OK", 200, {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"}
+
+
 @app.post("/api/extract")
 def api_extract():
     _cleanup()
