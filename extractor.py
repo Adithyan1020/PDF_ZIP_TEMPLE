@@ -2,7 +2,7 @@
 
 Layout assumptions (taken from the reference PDF):
   * Each article starts on a page that has a large bold title (>= 22pt),
-    a bold location line (16-22pt) and the article number in the page header.
+    a location line (16-22pt, bold or not) and the article number in the page header.
   * Body text is ~11.5pt, laid out in two columns or full width, around photos.
   * A bold "Key highlight" line is followed by a bulleted list and a maps link.
   * Full-bleed images (page backgrounds / decorative strips) are not photos.
@@ -15,10 +15,11 @@ from dataclasses import dataclass, field
 import pymupdf
 
 TITLE_MIN = 22.0
-LOCATION_MIN = 16.0
+LOCATION_MIN = 15.5  # nominally 16pt, stored as e.g. 15.997
 HEADER_BAND = 36.0   # pt from the top of the page reserved for the header
 FOOTER_BAND = 48.0   # pt from the bottom reserved for page number / footer
 PARA_GAP = 22.0      # line-top distance above which a new paragraph starts
+SHORT_LINE = 5.0     # a line ending this far before the text edge is not justified
 REGION_GAP = 45.0    # distance above which lines belong to separate text regions
 SENTENCE_END = re.compile(r"[.!?:;\"'”’)]\s*$")
 
@@ -222,7 +223,9 @@ def page_images(doc: pymupdf.Document, page: pymupdf.Page) -> list[tuple[float, 
         bw, bh = x1 - x0, y1 - y0
         if xref <= 0 or bw < 40 or bh < 40:
             continue
-        if bw >= 0.9 * w or bh >= 0.9 * h:       # background / decorative strip
+        # Background / decorative strip: spans the page edge to edge. Size alone is
+        # not enough, as cropped photos report their full uncropped box.
+        if (x0 <= 2 and x1 >= w - 2) or (y0 <= 2 and y1 >= h - 2):
             continue
         found.append((y0, x0, xref))
     found.sort(key=lambda t: (round(t[0] / 10), t[1]))
@@ -262,7 +265,8 @@ def extract(pdf_bytes: bytes) -> dict:
     mode = "body"           # body | highlight
     bulleted = False        # current highlight list uses bullet marks
     last_line: Line | None = None
-    last_region_width = 0.0
+    last_edge = 0.0         # right edge of the text around last_line
+    last_page = -1
     seen_xrefs: set[int] = set()
 
     def flush_para():
@@ -286,7 +290,7 @@ def extract(pdf_bytes: bytes) -> dict:
             tl.sort(key=lambda l: (l.y0, l.x0))
             top = max(l.y1 for l in tl)
             # tight leading can make the title and location boxes overlap a little
-            loc = [s for s in spans if LOCATION_MIN <= s["size"] < TITLE_MIN and s["bold"]
+            loc = [s for s in spans if LOCATION_MIN <= s["size"] < TITLE_MIN
                    and not in_header(s["bbox"], h) and -0.5 * tl[-1].size <= s["bbox"][1] - top < 40]
             if loc:          # an article title is always followed by its location line
                 start = (tl, loc)
@@ -328,7 +332,7 @@ def extract(pdf_bytes: bytes) -> dict:
 
         marks = bullet_marks(page)
         for region in build_regions(build_lines(body, w)):
-            region_width = max(l.x1 for l in region) - min(l.x0 for l in region)
+            region_edge = max(l.x1 for l in region)
             first = True
             for line in region:
                 text = line.text
@@ -367,16 +371,22 @@ def extract(pdf_bytes: bytes) -> dict:
                 # ---- body text: decide whether this line starts a new paragraph
                 if last_line is None:
                     new_para = True
-                elif not first:
-                    new_para = line.y0 - last_line.y0 > PARA_GAP
                 else:
-                    short = (last_line.x1 - last_line.x0) < 0.8 * last_region_width
-                    new_para = bool(SENTENCE_END.search(last_line.text)) and short
+                    # body text is justified: only a paragraph's last line stops short
+                    ended = bool(SENTENCE_END.search(last_line.text))
+                    short = last_edge - last_line.x1 > SHORT_LINE
+                    gap = last_page == pno and line.y0 - last_line.y0 > PARA_GAP
+                    if first:
+                        new_para = ended and (short or gap)
+                    else:
+                        # a mid-sentence gap is just text flowing around a photo
+                        new_para = (ended and short) or (gap and (ended or not text[:1].islower()))
                 if new_para:
                     flush_para()
                 para_parts.append(text)
-                last_line, first = line, False
-            last_region_width = region_width
+                # text edge to compare this line with: the line above it in the paragraph
+                last_edge = last_line.x1 if last_line and not first and not new_para else region_edge
+                last_line, last_page, first = line, pno, False
         # paragraphs may continue onto the next page; nothing to flush here
 
     flush_para()
