@@ -260,6 +260,7 @@ def extract(pdf_bytes: bytes) -> dict:
     cur: Article | None = None
     para_parts: list[str] = []
     mode = "body"           # body | highlight
+    bulleted = False        # current highlight list uses bullet marks
     last_line: Line | None = None
     last_region_width = 0.0
     seen_xrefs: set[int] = set()
@@ -284,8 +285,9 @@ def extract(pdf_bytes: bytes) -> dict:
             tl = build_lines(title_spans, w)
             tl.sort(key=lambda l: (l.y0, l.x0))
             top = max(l.y1 for l in tl)
+            # tight leading can make the title and location boxes overlap a little
             loc = [s for s in spans if LOCATION_MIN <= s["size"] < TITLE_MIN and s["bold"]
-                   and not in_header(s["bbox"], h) and 0 <= s["bbox"][1] - top < 40]
+                   and not in_header(s["bbox"], h) and -0.5 * tl[-1].size <= s["bbox"][1] - top < 40]
             if loc:          # an article title is always followed by its location line
                 start = (tl, loc)
         if start:
@@ -333,6 +335,7 @@ def extract(pdf_bytes: bytes) -> dict:
                 if re.match(r"^key\s*highlights?\b", text, re.I):
                     flush_para()
                     mode = "highlight"
+                    bulleted = False
                     last_line = line
                     continue
                 if re.match(r"^(https?://|www\.)\S+$", text):
@@ -346,7 +349,11 @@ def extract(pdf_bytes: bytes) -> dict:
                     text = re.sub(r"^[•●▪\*]\s*", "", text)
                     same_block = (last_line is not None and not first
                                   and abs(line.x0 - last_line.x0) < 6 and line.y0 - last_line.y0 < PARA_GAP)
-                    if bullet or not cur.highlights:
+                    bulleted = bulleted or bullet
+                    # lists without bullet marks: a finished sentence ends the item
+                    next_item = (not bulleted and same_block
+                                 and re.search(r"[.!?]$", last_line.text))
+                    if bullet or next_item or not cur.highlights:
                         cur.highlights.append(text)
                     elif same_block:
                         cur.highlights[-1] = join_text([cur.highlights[-1], text])
