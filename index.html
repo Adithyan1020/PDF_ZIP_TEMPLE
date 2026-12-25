@@ -6,6 +6,7 @@
 <title>Temple PDF to ZIP</title>
 <style>
   :root {
+    color-scheme: light dark;
     --bg: #f6f4ef; --panel: #ffffff; --ink: #1f1d1a; --muted: #6b665d; --line: #e3ded3;
     --accent: #b4531c; --accent-ink: #ffffff; --accent-soft: #f6e6da; --ok: #2f7a45; --err: #b42318;
     --radius: 10px;
@@ -20,14 +21,24 @@
   main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 80px; }
   h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.01em; }
   .sub { color: var(--muted); margin: 0 0 24px; }
-  .drop { border: 2px dashed var(--line); border-radius: var(--radius); background: var(--panel);
+  [hidden] { display: none !important; }
+  .drop { display: block; border: 2px dashed var(--line); border-radius: var(--radius); background: var(--panel);
           padding: 40px 20px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
-  .drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .drop:hover, .drop.over, .drop:focus-within { border-color: var(--accent); background: var(--accent-soft); }
   .drop strong { display: block; font-size: 17px; margin-bottom: 4px; }
   .drop span { color: var(--muted); }
-  input[type=file] { display: none; }
-  .status { margin: 16px 0; min-height: 22px; color: var(--muted); }
+  /* once a PDF is loaded the upload box shrinks to a slim row */
+  .drop.compact { padding: 12px 16px; }
+  .drop.compact strong { font-size: 15px; margin: 0; }
+  .drop.compact span { display: none; }
+  .drop.busy { opacity: .6; pointer-events: none; }
+  /* visually hidden, but still reachable with the keyboard */
+  input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+  .status { margin: 16px 0; color: var(--muted); overflow-wrap: anywhere; }
+  .status:empty { display: none; }
+  .bar .status { flex: 1 0 100%; margin: 0; font-size: 14px; }
   .status.err { color: var(--err); }
+  .status.ok { color: var(--ok); }
   .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line);
              border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite;
              vertical-align: -2px; margin-right: 8px; }
@@ -35,18 +46,23 @@
 
   .bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
          background: var(--bg); padding: 12px 0; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
-  .bar .summary { flex: 1 1 220px; color: var(--muted); }
+  .bar .summary { flex: 1 1 180px; color: var(--muted); }
   .bar .summary b { color: var(--ink); }
-  .zipname { display: flex; align-items: center; gap: 6px; }
-  .zipname input { width: 180px; }
+  .zipname { flex: 1 1 320px; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .zipname input { flex: 1; min-width: 0; font-size: 15px; background: var(--panel); }
   button { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
            color: var(--ink); padding: 8px 14px; cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  button:not(:disabled):hover { border-color: var(--accent); }
+  button.primary:not(:disabled):hover { filter: brightness(1.08); }
+  button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button:disabled { opacity: .6; cursor: default; }
   button.link { border: none; background: none; color: var(--accent); padding: 4px 6px; }
 
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 12px; }
-  .card.off { opacity: .55; }
+  .card.off .name { color: var(--muted); text-decoration: line-through; }
+  .card.off .body { opacity: .55; }
+  .card .inc { width: 18px; height: 18px; margin: 0; flex: none; accent-color: var(--accent); }
   .card > summary { list-style: none; display: flex; gap: 12px; align-items: center; padding: 12px 16px; cursor: pointer; }
   .card > summary::-webkit-details-marker { display: none; }
   .card > summary .chev { transition: transform .15s; color: var(--muted); }
@@ -54,15 +70,15 @@
   .card > summary .name { flex: 1; font-weight: 600; overflow-wrap: anywhere; }
   .card > summary .meta { color: var(--muted); font-size: 13px; white-space: nowrap; }
   .body { padding: 4px 16px 16px; border-top: 1px solid var(--line); }
-  .grid { display: grid; grid-template-columns: 110px 1fr; gap: 10px 14px; align-items: start; margin-top: 12px; }
-  label.f { color: var(--muted); font-size: 13px; padding-top: 8px; }
+  .grid { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px 14px; align-items: start; margin-top: 12px; }
+  label.f, .f { color: var(--muted); font-size: 13px; padding-top: 8px; }
   input[type=text], textarea { width: 100%; font: inherit; color: var(--ink); background: var(--bg);
            border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
   textarea { resize: vertical; line-height: 1.45; }
   input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   .hint { color: var(--muted); font-size: 12px; margin-top: 2px; }
   .imgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
-  .thumb { position: relative; border-radius: 8px; overflow: hidden; border: 2px solid transparent;
+  .thumb { display: block; width: 100%; padding: 0; position: relative; border-radius: 8px; overflow: hidden; border: 2px solid transparent;
            background: var(--bg); aspect-ratio: 4/3; cursor: pointer; }
   .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .thumb .n { position: absolute; left: 6px; top: 6px; background: rgba(0,0,0,.65); color: #fff;
@@ -71,11 +87,19 @@
   .thumb.off img { opacity: .25; }
   .thumb.off::after { content: "excluded"; position: absolute; inset: auto 0 6px 0; text-align: center;
                       font-size: 12px; color: var(--err); font-weight: 600; }
-  .row-actions { display: flex; gap: 8px; margin: 0 0 12px; }
+  .row-actions { display: flex; gap: 8px; margin: 0 0 12px -6px; }
   @media (max-width: 640px) {
-    .grid { grid-template-columns: 1fr; gap: 4px; }
-    label.f { padding-top: 10px; }
-    .zipname input { width: 140px; }
+    main { padding-top: 20px; }
+    .drop { padding: 28px 16px; }
+    .grid { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    label.f, .f { padding-top: 10px; }
+    .bar { gap: 8px 12px; }
+    .bar .summary, .zipname { flex-basis: 100%; }
+    #download { flex: 1; }
+    .card > summary { flex-wrap: wrap; gap: 4px 12px; }
+    .card > summary .name { flex: 1 1 0; min-width: 0; }
+    .card > summary .meta { flex-basis: 100%; padding-left: 58px; }
+    input[type=text], textarea, .zipname input { font-size: 16px; }  /* stops iOS zooming in on focus */
   }
 </style>
 </head>
@@ -86,18 +110,19 @@
 
   <label class="drop" id="drop">
     <input type="file" id="file" accept="application/pdf,.pdf">
-    <strong>Drop the PDF here or click to choose</strong>
+    <strong id="dropText">Drop the PDF here or click to choose</strong>
     <span>Example: 266-275.pdf → 266-275.zip</span>
   </label>
-  <div class="status" id="status"></div>
+  <div class="status" id="status" role="status" aria-live="polite"></div>
 
   <section id="result" hidden>
     <div class="bar">
       <div class="summary" id="summary"></div>
-      <div class="zipname"><input type="text" id="zipName" aria-label="ZIP file name"></div>
+      <label class="zipname">ZIP name <input type="text" id="zipName"></label>
       <button class="primary" id="download">Download ZIP</button>
+      <div class="status" id="barStatus" role="status" aria-live="polite"></div>
     </div>
-    <div class="row-actions">
+    <div class="row-actions" id="rowActions">
       <button class="link" id="expandAll">Expand all</button>
       <button class="link" id="collapseAll">Collapse all</button>
     </div>
@@ -111,17 +136,32 @@ const state = { job: null, articles: [] };
 
 const drop = $('#drop'), fileInput = $('#file'), statusEl = $('#status');
 
+// Messages go in the sticky bar while results are shown, so they stay visible when scrolled.
 function setStatus(msg, kind) {
-  statusEl.className = 'status' + (kind === 'err' ? ' err' : '');
-  statusEl.innerHTML = kind === 'busy' ? '<span class="spinner"></span>' + msg : msg;
+  const inBar = !$('#result').hidden;
+  const el = inBar ? $('#barStatus') : statusEl;
+  (inBar ? statusEl : $('#barStatus')).textContent = '';
+  el.className = 'status' + (kind === 'err' || kind === 'ok' ? ' ' + kind : '');
+  el.textContent = msg;
+  if (kind === 'busy') el.insertAdjacentHTML('afterbegin', '<span class="spinner"></span>');
 }
 
-['dragenter', 'dragover'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
-['dragleave', 'drop'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.remove('over'); }));
-drop.addEventListener('drop', ev => { const f = ev.dataTransfer.files[0]; if (f) upload(f); });
+// The whole page accepts the drop; a near miss must not make the browser open the PDF.
+['dragenter', 'dragover'].forEach(e => document.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
+document.addEventListener('dragleave', ev => { if (!ev.relatedTarget) drop.classList.remove('over'); });
+document.addEventListener('drop', ev => {
+  ev.preventDefault(); drop.classList.remove('over');
+  const f = ev.dataTransfer.files[0];
+  if (f) upload(f);
+});
 fileInput.addEventListener('change', () => { if (fileInput.files[0]) upload(fileInput.files[0]); fileInput.value = ''; });
 
+let uploading = false;
 async function upload(file) {
+  if (uploading) return;
+  if (!/\.pdf$/i.test(file.name)) { setStatus(`${file.name} is not a PDF.`, 'err'); return; }
+  uploading = true;
+  drop.classList.add('busy');
   $('#result').hidden = true;
   setStatus(`Reading ${file.name}…`, 'busy');
   const fd = new FormData(); fd.append('pdf', file);
@@ -133,9 +173,16 @@ async function upload(file) {
     state.articles = data.articles.map(a => ({ ...a, include: true, keep: a.images.map(() => true) }));
     $('#zipName').value = data.zip_name;
     render();
-    setStatus(`Read ${file.name}. Check the folders below, edit anything you need, then download.`);
+    drop.classList.add('compact');
+    $('#dropText').textContent = 'Choose or drop another PDF';
+    setStatus('Check the folders below, edit anything you need, then download.');
   } catch (e) {
+    drop.classList.remove('compact');
+    $('#dropText').textContent = 'Drop the PDF here or click to choose';
     setStatus(e.message, 'err');
+  } finally {
+    uploading = false;
+    drop.classList.remove('busy');
   }
 }
 
@@ -147,7 +194,9 @@ function folderName(a) {
 function updateSummary() {
   const inc = state.articles.filter(a => a.include);
   const photos = inc.reduce((s, a) => s + a.keep.filter(Boolean).length, 0);
-  $('#summary').innerHTML = `<b>${inc.length}</b> of ${state.articles.length} folders · <b>${photos}</b> photos`;
+  const total = state.articles.length;
+  $('#summary').innerHTML = `<b>${inc.length}</b> of ${total} folder${total === 1 ? '' : 's'} · <b>${photos}</b> photo${photos === 1 ? '' : 's'}`;
+  $('#download').disabled = !inc.length;
 }
 
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -166,25 +215,26 @@ function render() {
       </summary>
       <div class="body">
         <div class="grid">
-          <label class="f">Number</label><input type="text" data-k="number" value="${esc(a.number)}">
-          <label class="f">Title</label><input type="text" data-k="title" value="${esc(a.title)}">
-          <label class="f">Location</label><input type="text" data-k="location" value="${esc(a.location)}">
-          <label class="f">Article text</label>
-          <div><textarea data-k="paragraphs" rows="12">${esc(a.paragraphs.join('\n\n'))}</textarea>
+          <label class="f" for="number-${i}">Number</label><input type="text" id="number-${i}" data-k="number" value="${esc(a.number)}">
+          <label class="f" for="title-${i}">Title</label><input type="text" id="title-${i}" data-k="title" value="${esc(a.title)}">
+          <label class="f" for="location-${i}">Location</label><input type="text" id="location-${i}" data-k="location" value="${esc(a.location)}">
+          <label class="f" for="paragraphs-${i}">Article text</label>
+          <div><textarea id="paragraphs-${i}" data-k="paragraphs" rows="12">${esc(a.paragraphs.join('\n\n'))}</textarea>
                <div class="hint">Leave an empty line between paragraphs.</div></div>
-          <label class="f">Key highlights</label>
-          <div><textarea data-k="highlights" rows="5">${esc(a.highlights.join('\n'))}</textarea>
+          <label class="f" for="highlights-${i}">Key highlights</label>
+          <div><textarea id="highlights-${i}" data-k="highlights" rows="5">${esc(a.highlights.join('\n'))}</textarea>
                <div class="hint">One bullet per line.</div></div>
-          <label class="f">Map link</label>
-          <div><textarea data-k="links" rows="1">${esc(a.links.join('\n'))}</textarea></div>
-          <label class="f">Photos</label>
+          <label class="f" for="links-${i}">Map link</label>
+          <div><textarea id="links-${i}" data-k="links" rows="1">${esc(a.links.join('\n'))}</textarea></div>
+          <div class="f">Photos</div>
           <div><div class="imgs"></div><div class="hint">Click a photo to exclude or include it. Photos are numbered in page order.</div></div>
         </div>
       </div>`;
     const name = $('.name', card), meta = $('.meta', card);
     const refresh = () => {
       name.textContent = folderName(a);
-      meta.textContent = `pages ${a.pages[0]}–${a.pages[a.pages.length - 1]} · ${a.keep.filter(Boolean).length} photos`;
+      const from = a.pages[0], to = a.pages[a.pages.length - 1], n = a.keep.filter(Boolean).length;
+      meta.textContent = `${from === to ? `page ${from}` : `pages ${from}–${to}`} · ${n} photo${n === 1 ? '' : 's'}`;
       card.classList.toggle('off', !a.include);
       updateSummary();
     };
@@ -202,17 +252,22 @@ function render() {
       const grid = $('.imgs', card);
       if (!card.open || grid.childElementCount) return;
       a.images.forEach((img, j) => {
-        const t = document.createElement('div');
+        const t = document.createElement('button');
+        t.type = 'button';
+        t.setAttribute('aria-pressed', a.keep[j]);
         t.className = 'thumb' + (a.keep[j] ? '' : ' off');
         t.title = `${img.ext.toUpperCase()} · ${(img.size / 1024).toFixed(0)} KB`;
         t.innerHTML = `<img loading="lazy" alt="Photo ${j + 1}" src="/api/job/${state.job}/image/${a.index}/${j}"><span class="n">${j + 1}</span>`;
-        t.addEventListener('click', () => { a.keep[j] = !a.keep[j]; t.classList.toggle('off', !a.keep[j]); refresh(); });
+        t.addEventListener('click', () => { a.keep[j] = !a.keep[j]; t.classList.toggle('off', !a.keep[j]); t.setAttribute('aria-pressed', a.keep[j]); refresh(); });
         grid.appendChild(t);
       });
     });
     wrap.appendChild(card);
     refresh();
   });
+  // a single temple needs no list: open it straight away
+  $('#rowActions').hidden = state.articles.length < 2;
+  if (state.articles.length === 1) $('.card', wrap).open = true;
   $('#result').hidden = false;
 }
 
@@ -241,10 +296,10 @@ $('#download').onclick = async () => {
     link.href = url; link.download = body.zip_name || 'temples.zip';
     document.body.appendChild(link); link.click(); link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-    setStatus(`Downloaded ${link.download} (${(blob.size / 1048576).toFixed(1)} MB).`);
+    setStatus(`Downloaded ${link.download} (${(blob.size / 1048576).toFixed(1)} MB).`, 'ok');
   } catch (e) {
     setStatus(e.message, 'err');
-  } finally { btn.disabled = false; }
+  } finally { updateSummary(); }
 };
 </script>
 </body>
