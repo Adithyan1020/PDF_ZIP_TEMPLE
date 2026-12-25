@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import io
+import re
 import time
 import zipfile
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
-from docx.shared import Inches, Pt
+from docx.opc.constants import RELATIONSHIP_TYPE
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt, RGBColor
 
 from extractor import safe_name
 
@@ -20,6 +24,22 @@ def _para(doc, text: str = "", size: int = BODY_PT, style: str | None = None):
     if text:
         run = p.add_run(text)
         run.font.size = Pt(size)
+    return p
+
+
+def _link_para(doc, text: str):
+    """Paragraph holding a clickable link (plain text if it is not a web address)."""
+    if not re.match(r"^(https?://|www\.)\S+$", text, re.I):
+        return _para(doc, text)
+    url = "https://" + text if text.lower().startswith("www.") else text
+    p = _para(doc, text)
+    run = p.runs[0]
+    run.font.color.rgb = RGBColor(0x05, 0x63, 0xC1)
+    run.font.underline = True
+    link = OxmlElement("w:hyperlink")
+    link.set(qn("r:id"), doc.part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True))
+    p._p.append(link)
+    link.append(run._r)     # moves the run inside the hyperlink
     return p
 
 
@@ -61,7 +81,7 @@ def build_docx(article: dict) -> bytes:
 
     for link in article.get("links", []):
         if link.strip():
-            _para(doc, link.strip() + " ")
+            _link_para(doc, link.strip())
             _para(doc)
 
     buf = io.BytesIO()
