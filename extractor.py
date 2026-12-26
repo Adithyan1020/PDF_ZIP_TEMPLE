@@ -9,6 +9,7 @@ Layout assumptions (taken from the reference PDF):
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -44,7 +45,7 @@ class Article:
     paragraphs: list[str] = field(default_factory=list)
     highlights: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
-    images: list[dict] = field(default_factory=list)  # {"ext": str, "data": bytes}
+    images: list[dict] = field(default_factory=list)  # {"ext": str, "path": str, "size": int}
     pages: list[int] = field(default_factory=list)
 
     @property
@@ -255,8 +256,17 @@ def export_image(doc: pymupdf.Document, xref: int) -> dict | None:
 # Document level
 # ----------------------------------------------------------------------------
 
-def extract(pdf_bytes: bytes) -> dict:
-    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+def extract(pdf_path: str, image_dir: str) -> dict:
+    """Read the PDF. Photos are written to image_dir one by one, to keep memory use low."""
+    with pymupdf.open(pdf_path, filetype="pdf") as doc:
+        try:
+            return _extract(doc, image_dir)
+        finally:
+            pymupdf.TOOLS.store_shrink(100)
+
+
+def _extract(doc: pymupdf.Document, image_dir: str) -> dict:
+    saved = 0
     articles: list[Article] = []
     intro: list[str] = []
 
@@ -327,8 +337,13 @@ def extract(pdf_bytes: bytes) -> dict:
                 continue
             seen_xrefs.add(xref)
             img = export_image(doc, xref)
+            pymupdf.TOOLS.store_shrink(100)     # drop MuPDF's cache of decoded photos
             if img:
-                cur.images.append(img)
+                path = os.path.join(image_dir, f"{saved}.{img['ext']}")
+                with open(path, "wb") as out:
+                    out.write(img["data"])
+                cur.images.append({"ext": img["ext"], "path": path, "size": len(img["data"])})
+                saved += 1
 
         marks = bullet_marks(page)
         for region in build_regions(build_lines(body, w)):
@@ -390,5 +405,4 @@ def extract(pdf_bytes: bytes) -> dict:
         # paragraphs may continue onto the next page; nothing to flush here
 
     flush_para()
-    doc.close()
     return {"intro": intro, "articles": articles}

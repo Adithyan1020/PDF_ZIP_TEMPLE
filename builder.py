@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import re
+import shutil
 import time
 import zipfile
 
@@ -95,12 +96,12 @@ def folder_name(article: dict) -> str:
     return safe_name(f"{number}-{title}" if number else title)
 
 
-def build_zip(articles: list[dict], images: dict[int, list[dict]]) -> bytes:
+def build_zip(articles: list[dict], images: dict[int, list[dict]], out) -> None:
     """articles: edited article dicts (with 'index' and 'images' = list of kept image indexes).
-    images: original article index -> list of {"ext", "data"}."""
-    buf = io.BytesIO()
+    images: original article index -> list of {"ext", "path"}.
+    out: open binary file the ZIP is written to."""
     used: set[str] = set()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         for art in articles:
             folder = folder_name(art)
             base, n = folder, 2
@@ -117,7 +118,8 @@ def build_zip(articles: list[dict], images: dict[int, list[dict]]) -> bytes:
                 if 0 <= idx < len(source):
                     img = source[idx]
                     # photos are already JPEG-compressed; store them as-is
-                    zf.writestr(zipfile.ZipInfo(f"{folder}/{folder}_{i}.{img['ext']}",
-                                                date_time=time.localtime()[:6]),
-                                img["data"], compress_type=zipfile.ZIP_STORED)
-    return buf.getvalue()
+                    info = zipfile.ZipInfo(f"{folder}/{folder}_{i}.{img['ext']}",
+                                           date_time=time.localtime()[:6])
+                    info.compress_type = zipfile.ZIP_STORED
+                    with open(img["path"], "rb") as src, zf.open(info, "w") as dst:
+                        shutil.copyfileobj(src, dst, 1024 * 1024)

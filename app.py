@@ -1,9 +1,12 @@
 """PDF -> temple folders zip.  Run:  python app.py   then open http://127.0.0.1:5000"""
 from __future__ import annotations
 
-import io
+import atexit
+import errno
 import os
 import re
+import shutil
+import tempfile
 import threading
 import time
 import uuid
@@ -15,20 +18,58 @@ import builder
 import extractor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-JOB_TTL = 2 * 60 * 60  # keep uploaded jobs for 2 hours
+JOB_TTL = 60 * 60  # delete a job after an hour without use
 
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 300 * 1024 * 1024
 
 JOBS: dict[str, dict] = {}
 LOCK = threading.Lock()
+WORK = threading.Lock()   # one PDF or ZIP at a time: keeps memory low, and PyMuPDF is not thread-safe
+
+# Photos and ZIPs live in temporary files, not in memory.
+TMP_PREFIX = "temple_zip_"
+
+
+def _remove_leftovers():
+    """Delete folders left behind by runs that were closed abruptly."""
+    for entry in os.scandir(tempfile.gettempdir()):
+        try:
+            if (entry.name.startswith(TMP_PREFIX) and entry.is_dir(follow_symlinks=False)
+                    and time.time() - entry.stat().st_mtime > 24 * 60 * 60):
+                shutil.rmtree(entry.path, ignore_errors=True)
+        except OSError:
+            pass
+
+
+_remove_leftovers()
+STORE = tempfile.mkdtemp(prefix=TMP_PREFIX)
+atexit.register(shutil.rmtree, STORE, ignore_errors=True)
 
 
 def _cleanup():
     now = time.time()
     with LOCK:
-        for jid in [j for j, v in JOBS.items() if now - v["created"] > JOB_TTL]:
-            JOBS.pop(jid, None)
+        old = [JOBS.pop(j) for j in [j for j, v in JOBS.items() if now - v["used"] > JOB_TTL]]
+    for job in old:
+        shutil.rmtree(job["dir"], ignore_errors=True)
+
+
+def _get_job(jid):
+    with LOCK:
+        job = JOBS.get(jid)
+        if job:
+            job["used"] = time.time()
+        return job
+
+
+@app.errorhandler(OSError)
+def disk_error(exc):
+    if exc.errno == errno.ENOSPC:
+        return jsonify(error="The server has run out of storage space. "
+                             "Please try fewer PDFs, or try again in an hour."), 507
+    app.logger.error("File error", exc_info=exc)
+    return jsonify(error="The server had a problem saving files. Please try again."), 500
 
 
 @app.get("/")
@@ -47,29 +88,44 @@ def api_extract():
     _cleanup()
     # a "job" id adds this PDF to an earlier upload, so several PDFs share one ZIP
     jid = request.form.get("job")
-    if jid and jid not in JOBS:
+    if jid and not _get_job(jid):
         return jsonify(error="This upload has expired. Please upload the PDFs again."), 410
     f = request.files.get("pdf")
     if not f or not f.filename:
         return jsonify(error="No PDF uploaded."), 400
-    data = f.read()
-    if not data.startswith(b"%PDF"):
+    if f.stream.read(4) != b"%PDF":
         return jsonify(error="That file is not a PDF."), 400
-    try:
-        result = extractor.extract(data)
-    except Exception as exc:  # noqa: BLE001
-        return jsonify(error=f"Could not read the PDF: {exc}"), 400
+    f.stream.seek(0)
 
-    articles = result["articles"]
+    new_jid = jid or uuid.uuid4().hex
+    job_dir = os.path.join(STORE, new_jid)
+    folder = os.path.join(job_dir, uuid.uuid4().hex)    # this PDF's photos
+    os.makedirs(folder)
+    articles = []
+    try:
+        pdf_path = os.path.join(folder, "upload.pdf")
+        f.save(pdf_path)
+        with WORK:
+            articles = extractor.extract(pdf_path, folder)["articles"]
+        os.remove(pdf_path)
+    except OSError:
+        articles = []
+        raise                   # see disk_error
+    except Exception:  # noqa: BLE001
+        app.logger.exception("Could not read a PDF")
+        return jsonify(error="Could not read the PDF. The file may be damaged."), 400
+    finally:
+        if not articles:
+            shutil.rmtree(folder if jid else job_dir, ignore_errors=True)
     if not articles:
         return jsonify(error="No articles found. Each article needs a large bold title "
                              "followed by a location line."), 400
 
     stem = os.path.splitext(os.path.basename(f.filename))[0]
-    jid = jid or uuid.uuid4().hex
+    jid = new_jid
     with LOCK:
-        job = JOBS.setdefault(jid, {"name": stem, "images": {}})
-        job["created"] = time.time()
+        job = JOBS.setdefault(jid, {"name": stem, "dir": job_dir, "images": {}})
+        job["used"] = time.time()
         first = len(job["images"])      # article numbering continues across PDFs
         job["images"].update({first + i: a.images for i, a in enumerate(articles)})
 
@@ -85,27 +141,27 @@ def api_extract():
             "highlights": a.highlights,
             "links": a.links,
             "pages": a.pages,
-            "images": [{"ext": img["ext"], "size": len(img["data"])} for img in a.images],
+            "images": [{"ext": img["ext"], "size": img["size"]} for img in a.images],
         } for i, a in enumerate(articles)],
     )
 
 
 @app.get("/api/job/<jid>/image/<int:art>/<int:idx>")
 def api_image(jid, art, idx):
-    job = JOBS.get(jid) or abort(404)
+    job = _get_job(jid) or abort(404)
     imgs = job["images"].get(art) or abort(404)
     if not 0 <= idx < len(imgs):
         abort(404)
     img = imgs[idx]
     mime = "image/jpeg" if img["ext"] == "jpg" else "image/png"
-    resp = send_file(io.BytesIO(img["data"]), mimetype=mime)
+    resp = send_file(img["path"], mimetype=mime)
     resp.headers["Cache-Control"] = "private, max-age=7200"
     return resp
 
 
 @app.post("/api/job/<jid>/zip")
 def api_zip(jid):
-    job = JOBS.get(jid)
+    job = _get_job(jid)
     if not job:
         return jsonify(error="This upload has expired. Please upload the PDF again."), 410
     payload = request.get_json(silent=True) or {}
@@ -115,9 +171,18 @@ def api_zip(jid):
     name = re.sub(r'[<>:"/\\|?*]', "", payload.get("zip_name") or f"{job['name']}.zip")
     if not name.lower().endswith(".zip"):
         name += ".zip"
-    data = builder.build_zip(articles, job["images"])
-    return send_file(io.BytesIO(data), mimetype="application/zip",
-                     as_attachment=True, download_name=name)
+    out = tempfile.TemporaryFile(dir=job["dir"])     # deletes itself once it has been sent
+    try:
+        with WORK:
+            builder.build_zip(articles, job["images"], out)
+        size = out.tell()
+        out.seek(0)
+        resp = send_file(out, mimetype="application/zip", as_attachment=True, download_name=name)
+    except BaseException:
+        out.close()
+        raise
+    resp.content_length = size
+    return resp
 
 
 if __name__ == "__main__":
