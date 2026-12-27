@@ -86,8 +86,14 @@
               font-size: 12px; padding: 1px 7px; border-radius: 10px; }
   .thumb.off { border-color: var(--err); }
   .thumb.off img { opacity: .25; }
-  .thumb.off::after { content: "excluded"; position: absolute; inset: auto 0 6px 0; text-align: center;
-                      font-size: 12px; color: var(--err); font-weight: 600; }
+  .thumb .act { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.65); color: #fff;
+                font-size: 12px; padding: 1px 8px; border-radius: 10px; }
+  .thumb:hover .act { background: var(--err); }
+  .thumb.off .act, .thumb.off:hover .act { background: var(--accent); color: var(--accent-ink); }
+  .addphoto { display: flex; align-items: center; justify-content: center; position: relative; aspect-ratio: 4/3;
+              border: 2px dashed var(--line); border-radius: 8px; color: var(--accent); font-weight: 600; cursor: pointer; }
+  .addphoto:hover, .addphoto:focus-within { border-color: var(--accent); background: var(--accent-soft); }
+  .addphoto.busy { opacity: .6; pointer-events: none; }
   .row-actions { display: flex; gap: 8px; margin: 0 0 12px -6px; }
   @media (max-width: 640px) {
     main { padding-top: 20px; }
@@ -133,7 +139,7 @@
 
 <script>
 const $ = (s, el = document) => el.querySelector(s);
-const state = { job: null, articles: [] };
+const state = { job: null, articles: [], adding: false };
 
 const drop = $('#drop'), fileInput = $('#file'), statusEl = $('#status');
 
@@ -152,6 +158,7 @@ function setStatus(msg, kind) {
 document.addEventListener('dragleave', ev => { if (!ev.relatedTarget) drop.classList.remove('over'); });
 document.addEventListener('drop', ev => {
   ev.preventDefault(); drop.classList.remove('over');
+  if (ev.target.closest?.('.photos')) return;      // photos for one temple, handled by its card
   if (ev.dataTransfer.files.length) upload(ev.dataTransfer.files);
 });
 fileInput.addEventListener('change', () => { if (fileInput.files.length) upload(fileInput.files); fileInput.value = ''; });
@@ -160,7 +167,7 @@ const DROP_TEXT = $('#dropText').textContent;
 let uploading = false;
 // Several PDFs are sent one after another into the same job, giving one ZIP.
 async function upload(fileList) {
-  if (uploading) return;
+  if (uploading || state.adding) return;
   const files = [...fileList];
   const pdfs = files.filter(f => /\.pdf$/i.test(f.name));
   const problems = files.filter(f => !pdfs.includes(f)).map(f => `${f.name}: not a PDF.`);
@@ -179,7 +186,8 @@ async function upload(fileList) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.articles) throw new Error(data.error || 'Upload failed.');
       job = data.job; zipName = data.zip_name; read++;
-      articles.push(...data.articles.map(a => ({ ...a, source: file.name, include: true, keep: a.images.map(() => true) })));
+      articles.push(...data.articles.map(a => ({ ...a, source: file.name, include: true, keep: a.images.map(() => true),
+        images: a.images.map((img, id) => ({ ...img, id })) })));
     } catch (e) {
       problems.push(`${file.name}: ${e.message}`);
     }
@@ -212,7 +220,7 @@ function updateSummary() {
   const photos = inc.reduce((s, a) => s + a.keep.filter(Boolean).length, 0);
   const total = state.articles.length;
   $('#summary').innerHTML = `<b>${inc.length}</b> of ${total} folder${total === 1 ? '' : 's'} · <b>${photos}</b> photo${photos === 1 ? '' : 's'}`;
-  $('#download').disabled = !inc.length;
+  $('#download').disabled = !inc.length || state.adding;
 }
 
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -245,7 +253,7 @@ function render() {
           <label class="f" for="links-${i}">Map link</label>
           <div><textarea id="links-${i}" data-k="links" rows="1">${esc(a.links.join('\n'))}</textarea></div>
           <div class="f">Photos</div>
-          <div><div class="imgs"></div><div class="hint">Click a photo to exclude or include it. Photos are numbered in page order.</div></div>
+          <div class="photos"><div class="imgs"></div><div class="hint">Click a photo to remove it, and again to put it back. Add your own JPG or PNG photos with the last box, or drop them here. The numbers are the ones used in the ZIP.</div></div>
         </div>
       </div>`;
     const name = $('.name', card), meta = $('.meta', card);
@@ -266,20 +274,63 @@ function render() {
       else a[k] = el.value;
       refresh();
     }));
+    const grid = $('.imgs', card);
+    // number the photos the way the ZIP will: removed ones are skipped
+    const showThumbs = () => {
+      let n = 0;
+      grid.querySelectorAll('.thumb').forEach((t, j) => {
+        const on = a.keep[j];
+        t.classList.toggle('off', !on);
+        $('.n', t).textContent = on ? ++n : '–';
+        $('.act', t).textContent = on ? '✕ Remove' : '↺ Put back';
+        t.setAttribute('aria-label', on ? `Remove photo ${n}` : 'Put back removed photo');
+      });
+      refresh();
+    };
+    const addThumb = j => {
+      const img = a.images[j], t = document.createElement('button');
+      t.type = 'button';
+      t.className = 'thumb';
+      t.title = `${img.ext.toUpperCase()} · ${(img.size / 1024).toFixed(0)} KB`;
+      t.innerHTML = `<img loading="lazy" alt="" src="/api/job/${state.job}/image/${a.index}/${img.id}"><span class="n"></span><span class="act"></span>`;
+      t.addEventListener('click', () => { a.keep[j] = !a.keep[j]; showThumbs(); });
+      grid.insertBefore(t, $('.addphoto', grid));
+    };
+    const addPhotos = async files => {
+      if (!files.length || state.adding || uploading) return;
+      state.adding = true; updateSummary();
+      const tile = $('.addphoto', grid), failed = [];
+      tile.classList.add('busy');
+      let added = 0;
+      for (const [k, file] of files.entries()) {
+        setStatus(`Adding ${file.name}${files.length > 1 ? ` (${k + 1} of ${files.length})` : ''}…`, 'busy');
+        const fd = new FormData(); fd.append('photo', file);
+        try {
+          const res = await fetch(`/api/job/${state.job}/image/${a.index}`, { method: 'POST', body: fd });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.id === undefined) throw new Error(data.error || 'Could not add the photo.');
+          a.keep.push(true);
+          addThumb(a.images.push(data) - 1);
+          added++;
+        } catch (e) {
+          failed.push(`${file.name}: ${e.message}`);
+        }
+      }
+      state.adding = false;
+      tile.classList.remove('busy');
+      showThumbs();
+      if (failed.length) setStatus('Some photos were not added:\n' + failed.join('\n'), 'err');
+      else setStatus(`Added ${added} photo${added === 1 ? '' : 's'} to ${folderName(a)}.`, 'ok');
+    };
+    $('.photos', card).addEventListener('drop', ev => { ev.preventDefault(); addPhotos([...ev.dataTransfer.files]); });
     // load thumbnails only when the card is first opened
     card.addEventListener('toggle', () => {
-      const grid = $('.imgs', card);
       if (!card.open || grid.childElementCount) return;
-      a.images.forEach((img, j) => {
-        const t = document.createElement('button');
-        t.type = 'button';
-        t.setAttribute('aria-pressed', a.keep[j]);
-        t.className = 'thumb' + (a.keep[j] ? '' : ' off');
-        t.title = `${img.ext.toUpperCase()} · ${(img.size / 1024).toFixed(0)} KB`;
-        t.innerHTML = `<img loading="lazy" alt="Photo ${j + 1}" src="/api/job/${state.job}/image/${a.index}/${j}"><span class="n">${j + 1}</span>`;
-        t.addEventListener('click', () => { a.keep[j] = !a.keep[j]; t.classList.toggle('off', !a.keep[j]); t.setAttribute('aria-pressed', a.keep[j]); refresh(); });
-        grid.appendChild(t);
-      });
+      grid.innerHTML = '<label class="addphoto">+ Add photos<input type="file" multiple accept="image/jpeg,image/png" aria-label="Add photos"></label>';
+      const input = $('input', grid);
+      input.addEventListener('change', () => { const files = [...input.files]; input.value = ''; addPhotos(files); });
+      a.images.forEach((_, j) => addThumb(j));
+      showThumbs();
     });
     wrap.appendChild(card);
     refresh();
@@ -305,7 +356,7 @@ $('#download').onclick = async () => {
       articles: state.articles.map(a => ({
         index: a.index, include: a.include, number: a.number, title: a.title, location: a.location,
         paragraphs: a.paragraphs, highlights: a.highlights, links: a.links,
-        images: a.keep.map((k, j) => k ? j : -1).filter(j => j >= 0),
+        images: a.images.filter((_, j) => a.keep[j]).map(img => img.id),
       })),
     };
     const res = await fetch(`/api/job/${state.job}/zip`, {

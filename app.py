@@ -165,6 +165,40 @@ def api_image(jid, art, idx):
     return resp
 
 
+@app.post("/api/job/<jid>/image/<int:art>")
+def api_add_image(jid, art):
+    """Add the user's own photo to a temple. Photos are only ever appended, so indexes stay valid."""
+    job = _get_job(jid)
+    if not job:
+        return jsonify(error="This upload has expired. Please upload the PDF again."), 410
+    imgs = job["images"].get(art)
+    if imgs is None:
+        abort(404)
+    f = request.files.get("photo")
+    if not f:
+        return jsonify(error="No photo uploaded."), 400
+    head = f.stream.read(8)
+    f.stream.seek(0)
+    if head.startswith(b"\xff\xd8\xff"):
+        ext = "jpg"
+    elif head == b"\x89PNG\r\n\x1a\n":
+        ext = "png"
+    else:
+        return jsonify(error="Only JPG and PNG photos can be added."), 400
+    path = os.path.join(job["dir"], f"{uuid.uuid4().hex}.{ext}")
+    try:
+        f.save(path)
+    except OSError:
+        if os.path.exists(path):
+            os.remove(path)
+        raise                   # see disk_error
+    img = {"ext": ext, "path": path, "size": os.path.getsize(path)}
+    with LOCK:
+        imgs.append(img)
+        idx = len(imgs) - 1
+    return jsonify(id=idx, ext=ext, size=img["size"])
+
+
 @app.post("/api/job/<jid>/zip")
 def api_zip(jid):
     job = _get_job(jid)

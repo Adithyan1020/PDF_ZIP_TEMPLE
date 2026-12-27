@@ -111,6 +111,28 @@ class TextTest(unittest.TestCase):
         ok = client.post(url, json={**data, "accept_problems": True})
         self.assertEqual(len(zipfile.ZipFile(io.BytesIO(ok.data)).namelist()), 4)
 
+    def test_photos_can_be_added_and_removed(self):
+        client = webapp.app.test_client()
+        data = client.post("/api/extract", data={"pdf": (io.BytesIO(sample()), "a.pdf")}).get_json()
+        url = f"/api/job/{data['job']}"
+
+        def add(content, art=0):
+            return client.post(f"{url}/image/{art}", data={"photo": (io.BytesIO(content), "p.png")})
+
+        pix = pymupdf.Pixmap(pymupdf.csRGB, (0, 0, 9, 9))
+        pix.clear_with(200)
+        png, jpg = pix.tobytes("png"), pix.tobytes("jpg")
+        self.assertEqual([add(png).get_json()["id"], add(jpg).get_json()["id"]], [0, 1])
+        self.assertEqual(client.get(f"{url}/image/0/1").data, jpg)
+        self.assertEqual(add(b"not a photo").status_code, 400)
+        self.assertEqual(add(png, art=9).status_code, 404)
+        data["articles"][0]["images"] = [1]          # first photo removed again
+        data["articles"][1]["images"] = []
+        z = zipfile.ZipFile(io.BytesIO(client.post(f"{url}/zip", json=data).data))
+        photos = [n for n in z.namelist() if n.endswith((".jpg", ".png"))]
+        self.assertEqual(photos, ["401-Sree 401 Temple/401-Sree 401 Temple_1.jpg"])
+        self.assertEqual(z.read(photos[0]), jpg)
+
 
 if __name__ == "__main__":
     unittest.main()
