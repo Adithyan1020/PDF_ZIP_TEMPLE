@@ -16,6 +16,8 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 import builder
 import extractor
+import pymupdf
+import verify
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JOB_TTL = 60 * 60  # delete a job after an hour without use
@@ -107,6 +109,8 @@ def api_extract():
         f.save(pdf_path)
         with WORK:
             articles = extractor.extract(pdf_path, folder)["articles"]
+            with pymupdf.open(pdf_path) as doc:
+                problems = verify.check(doc, articles)
         os.remove(pdf_path)
     except OSError:
         articles = []
@@ -124,10 +128,11 @@ def api_extract():
     stem = os.path.splitext(os.path.basename(f.filename))[0]
     jid = new_jid
     with LOCK:
-        job = JOBS.setdefault(jid, {"name": stem, "dir": job_dir, "images": {}})
+        job = JOBS.setdefault(jid, {"name": stem, "dir": job_dir, "images": {}, "problems": {}})
         job["used"] = time.time()
         first = len(job["images"])      # article numbering continues across PDFs
         job["images"].update({first + i: a.images for i, a in enumerate(articles)})
+        job["problems"].update({first + i: p for i, p in enumerate(problems) if p})
 
     return jsonify(
         job=jid,
@@ -141,6 +146,7 @@ def api_extract():
             "highlights": a.highlights,
             "links": a.links,
             "pages": a.pages,
+            "problems": problems[i],
             "images": [{"ext": img["ext"], "size": img["size"]} for img in a.images],
         } for i, a in enumerate(articles)],
     )
@@ -168,6 +174,8 @@ def api_zip(jid):
     articles = [a for a in payload.get("articles", []) if a.get("include", True)]
     if not articles:
         return jsonify(error="Nothing selected to export."), 400
+    if not payload.get("accept_problems") and any(a.get("index") in job["problems"] for a in articles):
+        return jsonify(error="Some text does not match the PDF. Please check the marked temples first."), 409
     name = re.sub(r'[<>:"/\\|?*]', "", payload.get("zip_name") or f"{job['name']}.zip")
     if not name.lower().endswith(".zip"):
         name += ".zip"
@@ -178,6 +186,10 @@ def api_zip(jid):
         size = out.tell()
         out.seek(0)
         resp = send_file(out, mimetype="application/zip", as_attachment=True, download_name=name)
+    except builder.TextMismatch as exc:
+        out.close()
+        app.logger.error("Word file check failed: %s", exc)
+        return jsonify(error=f"{exc} No ZIP was made."), 500
     except BaseException:
         out.close()
         raise

@@ -191,7 +191,8 @@ async function upload(fileList) {
     $('#zipName').value = read > 1 ? 'temples.zip' : zipName;
     render();
     if (problems.length) setStatus('Some files were left out:\n' + problems.join('\n'), 'err');
-    else setStatus('Check the folders below, edit anything you need, then download.');
+    else if (articles.some(a => a.problems.length)) setStatus('Some text does not match the PDF. Check the temples marked in red before downloading.', 'err');
+    else setStatus('All text matches the PDF word for word. Edit anything you need, then download.', 'ok');
   } else {
     setStatus(problems.join('\n'), 'err');
   }
@@ -230,6 +231,7 @@ function render() {
       </summary>
       <div class="body">
         ${state.multi ? `<div class="hint source">From ${esc(a.source)}</div>` : ''}
+        ${a.problems.length ? `<div class="status err"><b>Compare this temple with the PDF:</b><ul>${a.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul></div>` : ''}
         <div class="grid">
           <label class="f" for="number-${i}">Number</label><input type="text" id="number-${i}" data-k="number" value="${esc(a.number)}">
           <label class="f" for="title-${i}">Title</label><input type="text" id="title-${i}" data-k="title" value="${esc(a.title)}">
@@ -251,6 +253,7 @@ function render() {
       name.textContent = folderName(a);
       const from = a.pages[0], to = a.pages[a.pages.length - 1], n = a.keep.filter(Boolean).length;
       meta.textContent = `${from === to ? `page ${from}` : `pages ${from}–${to}`} · ${n} photo${n === 1 ? '' : 's'}`;
+      if (a.problems.length) { meta.textContent += ' · Check text'; meta.style.color = 'var(--err, #b3261e)'; }
       card.classList.toggle('off', !a.include);
       updateSummary();
     };
@@ -292,10 +295,13 @@ $('#collapseAll').onclick = () => document.querySelectorAll('.card').forEach(c =
 
 $('#download').onclick = async () => {
   const btn = $('#download');
+  const bad = state.articles.filter(a => a.include && a.problems.length);
+  if (bad.length && !confirm(`These temples did not match the PDF:\n\n${bad.map(folderName).join('\n')}\n\nDownload only if you have compared them with the PDF and corrected them. Continue?`)) return;
   btn.disabled = true; setStatus('Building ZIP…', 'busy');
   try {
     const body = {
       zip_name: $('#zipName').value.trim(),
+      accept_problems: bad.length > 0,
       articles: state.articles.map(a => ({
         index: a.index, include: a.include, number: a.number, title: a.title, location: a.location,
         paragraphs: a.paragraphs, highlights: a.highlights, links: a.links,

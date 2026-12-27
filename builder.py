@@ -18,6 +18,25 @@ from extractor import safe_name
 
 TITLE_PT = 16
 BODY_PT = 15
+HIGHLIGHT_HEADING = "Key highlight :-"
+
+
+class TextMismatch(Exception):
+    """A finished Word file does not hold exactly the text it was given."""
+
+
+def _check_docx(data: bytes, article: dict) -> None:
+    """Read the finished file back and compare it with the article, word by word."""
+    expected = [article.get("title", ""), article.get("location", ""), *article.get("paragraphs", [])]
+    highlights = [h for h in article.get("highlights", []) if h.strip()]
+    if highlights:
+        expected += [HIGHLIGHT_HEADING, *highlights]
+    expected += article.get("links", [])
+    # p.text leaves out links in older python-docx versions, so read the text nodes
+    written = ["".join(t.text or "" for t in p._p.iter(qn("w:t")))
+               for p in Document(io.BytesIO(data)).paragraphs]
+    if [t.split() for t in written if t.strip()] != [t.split() for t in expected if t.strip()]:
+        raise TextMismatch(f"The Word file for {folder_name(article)} does not match its text.")
 
 
 def _para(doc, text: str = "", size: int = BODY_PT, style: str | None = None):
@@ -72,7 +91,7 @@ def build_docx(article: dict) -> bytes:
 
     highlights = [h.strip() for h in article.get("highlights", []) if h.strip()]
     if highlights:
-        _para(doc, "Key highlight :-")
+        _para(doc, HIGHLIGHT_HEADING)
         _para(doc)
         bullet = "List Bullet" if "List Bullet" in [s.name for s in doc.styles
                                                     if s.type == WD_STYLE_TYPE.PARAGRAPH] else None
@@ -110,7 +129,9 @@ def build_zip(articles: list[dict], images: dict[int, list[dict]], out) -> None:
             used.add(folder.lower())
 
             zf.writestr(f"{folder}/", b"")
-            zf.writestr(f"{folder}/{folder}.docx", build_docx(art))
+            docx = build_docx(art)
+            _check_docx(docx, art)
+            zf.writestr(f"{folder}/{folder}.docx", docx)
             source = images.get(art["index"], [])
             keep = art.get("images")
             keep = range(len(source)) if keep is None else keep

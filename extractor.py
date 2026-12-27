@@ -21,6 +21,8 @@ HEADER_BAND = 36.0   # pt from the top of the page reserved for the header
 FOOTER_BAND = 48.0   # pt from the bottom reserved for page number / footer
 PARA_GAP = 22.0      # line-top distance above which a new paragraph starts
 SHORT_LINE = 5.0     # a line ending this far before the text edge is not justified
+COLUMN_SLACK = 60.0  # the right column may start this far left of the page's middle
+JOIN_GAP = 6.0       # words not stored one after another, but this close, are one line
 REGION_GAP = 45.0    # distance above which lines belong to separate text regions
 SENTENCE_END = re.compile(r"[.!?:;\"'”’)]\s*$")
 
@@ -93,6 +95,7 @@ def page_spans(page: pymupdf.Page) -> list[dict]:
                 if not s["text"].strip():
                     continue
                 spans.append({
+                    "seq": len(spans),       # position in the PDF's own word order
                     "text": s["text"],
                     "bbox": s["bbox"],
                     "size": s["size"],
@@ -109,8 +112,18 @@ def in_footer(bbox, h) -> bool:
     return bbox[1] > h - FOOTER_BAND
 
 
+def same_line(a: dict, b: dict) -> bool:
+    """Do two neighbouring spans on one baseline belong to the same printed line?
+
+    The PDF stores each line's words one after another, while the text of another
+    column comes earlier or later. That is reliable; the position of the page's
+    middle is not (justified lines and bullets often run just past it).
+    """
+    return b["seq"] == a["seq"] + 1 or b["bbox"][0] - a["bbox"][2] < JOIN_GAP
+
+
 def build_lines(spans: list[dict], width: float) -> list[Line]:
-    """Group spans that share a baseline into lines, split at the column gutter."""
+    """Group spans that share a baseline into lines, keeping separate columns apart."""
     mid = width / 2
     spans = sorted(spans, key=lambda s: ((s["bbox"][1] + s["bbox"][3]) / 2, s["bbox"][0]))
     rows: list[list[dict]] = []
@@ -124,47 +137,30 @@ def build_lines(spans: list[dict], width: float) -> list[Line]:
                 continue
         rows.append([s])
 
+    lines: list[Line] = []
     for row in rows:
         row.sort(key=lambda s: s["bbox"][0])
-    info = [{
-        "y": (row[0]["bbox"][1] + row[0]["bbox"][3]) / 2,
-        "x0": row[0]["bbox"][0],
-        "full": any(s["bbox"][0] < mid - 2 and s["bbox"][2] > mid + 2 for s in row),
-    } for row in rows]
-    # A justified full-width line may have no single word crossing the gutter.
-    # Treat it as full width when it sits directly above/below a full-width line
-    # with the same left edge (i.e. it is part of the same paragraph / list).
-    changed = True
-    while changed:
-        changed = False
-        for i, r in enumerate(info):
-            if r["full"] or r["x0"] >= mid:
-                continue
-            for j in (i - 1, i + 1):
-                if 0 <= j < len(info) and info[j]["full"]                         and abs(info[j]["y"] - r["y"]) <= 17 and abs(info[j]["x0"] - r["x0"]) < 4:
-                    r["full"] = changed = True
-                    break
-
-    lines: list[Line] = []
-    for row, r in zip(rows, info):
-        groups = {"F": row} if r["full"] else {
-            "L": [s for s in row if s["bbox"][2] <= mid + 2],
-            "R": [s for s in row if s["bbox"][2] > mid + 2],
-        }
-        for col, group in groups.items():
-            if not group:
-                continue
-            text = ""
+        groups = [[row[0]]]
+        for s in row[1:]:
+            if same_line(groups[-1][-1], s):
+                groups[-1].append(s)
+            else:
+                groups.append([s])
+        for group in groups:
+            text, right = "", None
             for s in group:
                 t = s["text"]
-                if text and not text.endswith(" ") and not t.startswith(" "):
+                # a word can be stored in pieces (e.g. a letter from another font)
+                if right is not None and s["bbox"][0] - right > 0.1 * s["size"] \
+                        and not text.endswith(" ") and not t.startswith(" "):
                     text += " "
                 text += t
+                right = s["bbox"][2]
             x0 = min(s["bbox"][0] for s in group)
             # Lines starting in the left half share one reading stream (left column,
             # full-width paragraphs, bullet lists); lines starting right of the
             # gutter form the right column.
-            col = "R" if x0 >= mid - 10 else "L"
+            col = "R" if x0 >= mid - COLUMN_SLACK else "L"
             lines.append(Line(
                 text=clean(text),
                 x0=x0,
@@ -304,6 +300,16 @@ def _extract(doc: pymupdf.Document, image_dir: str) -> dict:
                    and not in_header(s["bbox"], h) and -0.5 * tl[-1].size <= s["bbox"][1] - top < 40]
             if loc:          # an article title is always followed by its location line
                 start = (tl, loc)
+        num = [s["text"].strip() for s in spans
+               if (in_header(s["bbox"], h) or s["bbox"][1] < 40) and re.fullmatch(r"\d{1,5}", s["text"].strip())]
+        if not start and num:
+            # Numbered page whose title is set smaller than usual: the large bold
+            # lines are the title, the last of them is the location.
+            big = [s for s in spans if s["size"] >= LOCATION_MIN and s["bold"]
+                   and not in_header(s["bbox"], h) and s["bbox"][1] >= 40]
+            bl = sorted(build_lines(big, w), key=lambda l: (l.y0, l.x0))
+            if len(bl) >= 2:
+                start = (bl[:-1], [s for s in big if s["bbox"][1] >= bl[-1].y0 - 1])
         if start:
             tl, loc = start
             # --- a new article starts on this page
@@ -314,8 +320,6 @@ def _extract(doc: pymupdf.Document, image_dir: str) -> dict:
             cur.title = join_text([l.text for l in tl])
             loc.sort(key=lambda s: (s["bbox"][1], s["bbox"][0]))
             cur.location = join_text([s["text"] for s in loc])
-            num = [s["text"].strip() for s in spans
-                   if (in_header(s["bbox"], h) or s["bbox"][1] < 40) and re.fullmatch(r"\d{1,5}", s["text"].strip())]
             if num:
                 cur.number = num[0]
             elif len(articles) > 1 and articles[-2].number.isdigit():
