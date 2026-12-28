@@ -101,17 +101,15 @@ def api_extract():
 
     new_jid = jid or uuid.uuid4().hex
     job_dir = os.path.join(STORE, new_jid)
-    folder = os.path.join(job_dir, uuid.uuid4().hex)    # this PDF's photos
-    os.makedirs(folder)
+    os.makedirs(job_dir, exist_ok=True)
+    pdf_path = os.path.join(job_dir, f"{uuid.uuid4().hex}.pdf")
     articles = []
     try:
-        pdf_path = os.path.join(folder, "upload.pdf")
         f.save(pdf_path)
         with WORK:
-            articles = extractor.extract(pdf_path, folder)["articles"]
+            articles = extractor.extract(pdf_path)["articles"]
             with pymupdf.open(pdf_path) as doc:
                 problems = verify.check(doc, articles)
-        os.remove(pdf_path)
     except OSError:
         articles = []
         raise                   # see disk_error
@@ -119,8 +117,10 @@ def api_extract():
         app.logger.exception("Could not read a PDF")
         return jsonify(error="Could not read the PDF. The file may be damaged."), 400
     finally:
-        if not articles:
-            shutil.rmtree(folder if jid else job_dir, ignore_errors=True)
+        if os.path.exists(pdf_path):
+            os.remove(pdf_path)
+        if not articles and not jid:
+            shutil.rmtree(job_dir, ignore_errors=True)
     if not articles:
         return jsonify(error="No articles found. Each article needs a large bold title "
                              "followed by a location line."), 400
@@ -131,7 +131,7 @@ def api_extract():
         job = JOBS.setdefault(jid, {"name": stem, "dir": job_dir, "images": {}, "problems": {}})
         job["used"] = time.time()
         first = len(job["images"])      # article numbering continues across PDFs
-        job["images"].update({first + i: a.images for i, a in enumerate(articles)})
+        job["images"].update({first + i: [] for i in range(len(articles))})   # filled by the user
         job["problems"].update({first + i: p for i, p in enumerate(problems) if p})
 
     return jsonify(
@@ -147,7 +147,6 @@ def api_extract():
             "links": a.links,
             "pages": a.pages,
             "problems": problems[i],
-            "images": [{"ext": img["ext"], "size": img["size"]} for img in a.images],
         } for i, a in enumerate(articles)],
     )
 

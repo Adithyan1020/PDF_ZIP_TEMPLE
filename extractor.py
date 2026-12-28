@@ -1,15 +1,15 @@
-"""Parse a 'Temples of Kerala' style PDF into per-temple articles + images.
+"""Parse a 'Temples of Kerala' style PDF into per-temple articles (text only).
 
 Layout assumptions (taken from the reference PDF):
   * Each article starts on a page that has a large bold title (>= 22pt),
     a location line (16-22pt, bold or not) and the article number in the page header.
   * Body text is ~11.5pt, laid out in two columns or full width, around photos.
   * A bold "Key highlight" line is followed by a bulleted list and a maps link.
-  * Full-bleed images (page backgrounds / decorative strips) are not photos.
+
+Photos are not taken from the PDF: they are stored there in reduced quality.
 """
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field
 
@@ -47,7 +47,6 @@ class Article:
     paragraphs: list[str] = field(default_factory=list)
     highlights: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
-    images: list[dict] = field(default_factory=list)  # {"ext": str, "path": str, "size": int}
     pages: list[int] = field(default_factory=list)
 
     @property
@@ -211,58 +210,19 @@ def has_bullet(line: Line, marks) -> bool:
     return any(mx < line.x0 and line.x0 - mx < 25 and abs(my - cy) < 5 for mx, my in marks)
 
 
-def page_images(doc: pymupdf.Document, page: pymupdf.Page) -> list[tuple[float, float, int]]:
-    w, h = page.rect.width, page.rect.height
-    found = []
-    for info in page.get_image_info(xrefs=True):
-        xref = info.get("xref") or 0
-        x0, y0, x1, y1 = info["bbox"]
-        bw, bh = x1 - x0, y1 - y0
-        if xref <= 0 or bw < 40 or bh < 40:
-            continue
-        # Background / decorative strip: spans the page edge to edge. Size alone is
-        # not enough, as cropped photos report their full uncropped box.
-        if (x0 <= 2 and x1 >= w - 2) or (y0 <= 2 and y1 >= h - 2):
-            continue
-        found.append((y0, x0, xref))
-    found.sort(key=lambda t: (round(t[0] / 10), t[1]))
-    return found
-
-
-def export_image(doc: pymupdf.Document, xref: int) -> dict | None:
-    try:
-        info = doc.extract_image(xref)
-    except Exception:
-        info = None
-    if info and info.get("image") and not info.get("smask") and info.get("ext") in ("jpeg", "jpg", "png"):
-        ext = "jpg" if info["ext"] in ("jpeg", "jpg") else "png"
-        return {"ext": ext, "data": info["image"]}
-    try:
-        pix = pymupdf.Pixmap(doc, xref)
-        if info and info.get("smask"):
-            pix = pymupdf.Pixmap(pix, pymupdf.Pixmap(doc, info["smask"]))
-        if pix.colorspace and pix.colorspace.n > 3:
-            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-        return {"ext": "png", "data": pix.tobytes("png")}
-    except Exception:
-        return None
-
-
 # ----------------------------------------------------------------------------
 # Document level
 # ----------------------------------------------------------------------------
 
-def extract(pdf_path: str, image_dir: str) -> dict:
-    """Read the PDF. Photos are written to image_dir one by one, to keep memory use low."""
+def extract(pdf_path: str) -> dict:
     with pymupdf.open(pdf_path, filetype="pdf") as doc:
         try:
-            return _extract(doc, image_dir)
+            return _extract(doc)
         finally:
             pymupdf.TOOLS.store_shrink(100)
 
 
-def _extract(doc: pymupdf.Document, image_dir: str) -> dict:
-    saved = 0
+def _extract(doc: pymupdf.Document) -> dict:
     articles: list[Article] = []
     intro: list[str] = []
 
@@ -273,7 +233,6 @@ def _extract(doc: pymupdf.Document, image_dir: str) -> dict:
     last_line: Line | None = None
     last_edge = 0.0         # right edge of the text around last_line
     last_page = -1
-    seen_xrefs: set[int] = set()
 
     def flush_para():
         nonlocal para_parts
@@ -316,7 +275,7 @@ def _extract(doc: pymupdf.Document, image_dir: str) -> dict:
             flush_para()
             cur = Article()
             articles.append(cur)
-            mode, last_line, seen_xrefs = "body", None, set()
+            mode, last_line = "body", None
             cur.title = join_text([l.text for l in tl])
             loc.sort(key=lambda s: (s["bbox"][1], s["bbox"][0]))
             cur.location = join_text([s["text"] for s in loc])
@@ -336,19 +295,6 @@ def _extract(doc: pymupdf.Document, image_dir: str) -> dict:
             continue
 
         cur.pages.append(pno + 1)
-        for _, _, xref in page_images(doc, page):
-            if xref in seen_xrefs:
-                continue
-            seen_xrefs.add(xref)
-            img = export_image(doc, xref)
-            pymupdf.TOOLS.store_shrink(100)     # drop MuPDF's cache of decoded photos
-            if img:
-                path = os.path.join(image_dir, f"{saved}.{img['ext']}")
-                with open(path, "wb") as out:
-                    out.write(img["data"])
-                cur.images.append({"ext": img["ext"], "path": path, "size": len(img["data"])})
-                saved += 1
-
         marks = bullet_marks(page)
         for region in build_regions(build_lines(body, w)):
             region_edge = max(l.x1 for l in region)

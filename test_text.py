@@ -49,7 +49,7 @@ def read(data):
         path = f"{folder}/a.pdf"
         with open(path, "wb") as f:
             f.write(data)
-        articles = extractor.extract(path, folder)["articles"]
+        articles = extractor.extract(path)["articles"]
         with pymupdf.open(path) as doc:
             return articles, verify.check(doc, articles)
 

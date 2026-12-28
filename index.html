@@ -113,7 +113,7 @@
 <body>
 <main>
   <h1>Temple PDF to ZIP</h1>
-  <p class="sub">Upload one or more temple-series PDFs. Each temple gets its own folder with a Word document of the text and every photo, packed into one ZIP.</p>
+  <p class="sub">Upload one or more temple-series PDFs. Each temple gets its own folder with a Word document of the text, packed into one ZIP. Photos are not taken from the PDF, where their quality is reduced; you can add the originals to each temple before downloading.</p>
 
   <label class="drop" id="drop">
     <input type="file" id="file" multiple accept="application/pdf,.pdf">
@@ -186,8 +186,7 @@ async function upload(fileList) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.articles) throw new Error(data.error || 'Upload failed.');
       job = data.job; zipName = data.zip_name; read++;
-      articles.push(...data.articles.map(a => ({ ...a, source: file.name, include: true, keep: a.images.map(() => true),
-        images: a.images.map((img, id) => ({ ...img, id })) })));
+      articles.push(...data.articles.map(a => ({ ...a, source: file.name, include: true, images: [], keep: [] })));
     } catch (e) {
       problems.push(`${file.name}: ${e.message}`);
     }
@@ -200,7 +199,7 @@ async function upload(fileList) {
     render();
     if (problems.length) setStatus('Some files were left out:\n' + problems.join('\n'), 'err');
     else if (articles.some(a => a.problems.length)) setStatus('Some text does not match the PDF. Check the temples marked in red before downloading.', 'err');
-    else setStatus('All text matches the PDF word for word. Edit anything you need, then download.', 'ok');
+    else setStatus('All text matches the PDF word for word. Edit anything you need, open a temple to add its photos, then download.', 'ok');
   } else {
     setStatus(problems.join('\n'), 'err');
   }
@@ -253,7 +252,7 @@ function render() {
           <label class="f" for="links-${i}">Map link</label>
           <div><textarea id="links-${i}" data-k="links" rows="1">${esc(a.links.join('\n'))}</textarea></div>
           <div class="f">Photos</div>
-          <div class="photos"><div class="imgs"></div><div class="hint">Click a photo to remove it, and again to put it back. Add your own JPG or PNG photos with the last box, or drop them here. The numbers are the ones used in the ZIP.</div></div>
+          <div class="photos"><div class="imgs"></div><div class="hint">Add the original JPG or PNG photos, or drop them here. They go into the ZIP unchanged. Click a photo to remove it, and again to put it back. The numbers are the ones used in the ZIP.</div></div>
         </div>
       </div>`;
     const name = $('.name', card), meta = $('.meta', card);
@@ -329,7 +328,6 @@ function render() {
       grid.innerHTML = '<label class="addphoto">+ Add photos<input type="file" multiple accept="image/jpeg,image/png" aria-label="Add photos"></label>';
       const input = $('input', grid);
       input.addEventListener('change', () => { const files = [...input.files]; input.value = ''; addPhotos(files); });
-      a.images.forEach((_, j) => addThumb(j));
       showThumbs();
     });
     wrap.appendChild(card);
